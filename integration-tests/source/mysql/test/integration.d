@@ -1004,7 +1004,12 @@ debug(MYSQLN_TESTS)
 
 		assertBasicTests!Date("DATE", Date(2013, 10, 03));
 		assertBasicTests!DateTime("DATETIME", DateTime(2013, 10, 03, 12, 55, 35));
-		assertBasicTests!TimeOfDay("TIME", TimeOfDay(12, 55, 35));
+		assertBasicTests!TimeOfDay("TIME", TimeOfDay(12, 55, 35), TimeOfDay(0, 0, 0));
+		// A prepared statement gets 00:00:00 in a short form, without hour, minute and second
+		auto midnight = cn.prepare("SELECT value, 1234567890 FROM `basic_TIME`");
+		auto midnightRow = cn.queryRow(midnight).get;
+		assert(midnightRow[0] == TimeOfDay(0, 0, 0));
+		assert(midnightRow[1] == 1234567890);
 		//assertBasicTests!DateTime("TIMESTAMP NULL", Timestamp(2013_10_03_12_55_35));
 		//TODO: Add Timestamp
 	}

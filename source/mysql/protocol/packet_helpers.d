@@ -90,6 +90,8 @@ TimeOfDay toTimeOfDay(in ubyte[] a) pure
 	enforce!MYXProtocol(a.length, "Supplied byte array is zero length");
 	uint l = a[0];
 	enforce!MYXProtocol(l == 0 || l == 5 || l == 8 || l == 12, "Bad Time length in binary row.");
+	if (l == 0) // the server sends 00:00:00 as the length byte alone
+		return TimeOfDay.init;
 	enforce!MYXProtocol(l >= 8, "Time column value is not in a time-of-day format");
 
 	TimeOfDay tod;
@@ -412,6 +414,11 @@ do
 	enforce!MYXProtocol(packet.length, "Supplied byte array is zero length");
 	uint length = packet.front;
 	enforce!MYXProtocol(length == 0 || length == 5 || length == 8 || length == 12, "Bad Time length in binary row.");
+	if (length == 0) // the server sends 00:00:00 as the length byte alone
+	{
+		packet.popFront();
+		return TimeOfDay.init;
+	}
 	enforce!MYXProtocol(length >= 8, "Time column value is not in a time-of-day format");
 
 	packet.popFront(); // length
@@ -578,6 +585,17 @@ SQLValue consumeBinaryValueIfComplete(T, int N=T.sizeof)(ref ubyte[] packet, boo
 	// Length of DateTime packet is NOT DateTime.sizeof, it can be 1, 5 or 8 bytes
 	static if(is(T==DateTime))
 		result.isIncomplete = packet.length < 1;
+	// A TimeOfDay is a length byte and that many bytes: none for 00:00:00
+	else static if(is(T==TimeOfDay))
+	{
+		result.isIncomplete = packet.length < 1;
+		if(!result.isIncomplete)
+		{
+			immutable length = packet[0];
+			enforce!MYXProtocol(length == 0 || length == 5 || length == 8 || length == 12, "Bad Time length in binary row.");
+			result.isIncomplete = packet.length < 1 + length;
+		}
+	}
 	else
 		result.isIncomplete = packet.length < N;
 
@@ -1134,6 +1152,44 @@ do
 {
 	dataLength.packInto!(uint, true)(packet);
 	packet[3] = packetNumber;
+}
+
+@("consumeIfComplete-time")
+debug(MYSQLN_TESTS)
+unittest
+{
+	// Binary protocol: a length, then the sign, 4 bytes of days, hour, minute and second.
+	// 00:00:00 is the length 0 alone.
+	ubyte[] time = [8, 0, 0, 0, 0, 0, 12, 55, 35];
+	ubyte[] midnight = [0];
+	assert(toTimeOfDay(time) == TimeOfDay(12, 55, 35));
+	assert(toTimeOfDay(midnight) == TimeOfDay(0, 0, 0));
+
+	auto packet = midnight ~ time ~ midnight;
+	foreach(expected; [TimeOfDay(0, 0, 0), TimeOfDay(12, 55, 35), TimeOfDay(0, 0, 0)])
+	{
+		auto v = packet.consumeIfComplete(SQLType.TIME, true, false, 0x3F);
+		// The last one is a single byte, and still complete
+		assert(!v.isIncomplete && !v.isNull);
+		assert(v.value.get!TimeOfDay == expected);
+	}
+	assert(packet.length == 0);
+
+	// A row can be split between two packets anywhere
+	foreach(split; 0 .. time.length)
+	{
+		packet = time[0 .. split].dup;
+		assert(packet.consumeIfComplete(SQLType.TIME, true, false, 0x3F).isIncomplete);
+		packet ~= time[split .. $];
+		auto v = packet.consumeIfComplete(SQLType.TIME, true, false, 0x3F);
+		assert(!v.isIncomplete && v.value.get!TimeOfDay == TimeOfDay(12, 55, 35));
+		assert(packet.length == 0);
+	}
+
+	// A bad length is an error at once, not a reason to wait for more data
+	import std.exception : assertThrown;
+	packet = [200, 0, 0];
+	assertThrown!MYXProtocol(packet.consumeIfComplete(SQLType.TIME, true, false, 0x3F));
 }
 
 @("consumeIfComplete-json-geometry-decimal")
